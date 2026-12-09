@@ -150,7 +150,7 @@ When the session has produced real work — decisions made, code shipped, a thre
 
 5. Use the body structure from `<vault>/Templates/Claude Session Summary.md`.
 6. **Always include an explicit wikilink to the hub in the body** — e.g. `[[Travel App]]`. This is what creates the graph edge that clusters the summary with its hub. Without it, the summary floats orphaned.
-7. **Always link back from the hub to the session** — a forward link alone leaves the hub stale and the session undiscoverable from the hub side (this was a real, recurring miss — most 2026-08-24 sessions had no hub linking back to them). Run:
+7. **Always link back from the hub to the session** — a forward link alone leaves the hub stale and the session undiscoverable from the hub side. Run:
 
    ```bash
    python3 ~/.claude/skills/second-brain/helpers/add_session_to_hub.py \
