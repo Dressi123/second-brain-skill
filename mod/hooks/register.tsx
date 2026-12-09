@@ -2,10 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { TriageResult, TriageState, VaultSnapshot } from '../types'
+import { HEX, THEMED, bandSvg, heroSvg, summarize } from './desktop'
+import type { Palette } from './desktop'
 import { SNAPSHOT_PY } from './snapshot'
 import { buildChoices, buildCapture, checkVaultWrite, picked, question } from './vault'
 
 const PANE = 'vault'
+// The dock width /vault asks for, and the body width from which the pane goes two-column.
+const WIDE = 140
+const TWO_COL = 110
 const snap = atom({ plugin: 'second-brain-mod', key: 'snap' } as const, null)
 const isHidden = atom({ plugin: 'second-brain-mod', key: 'isHidden' } as const, false)
 const IDLE: TriageState = { phase: 'idle', proposed: [], review: [], filed: [], note: '', asks: {} }
@@ -15,16 +20,11 @@ const triage = atom({ plugin: 'second-brain-mod', key: 'triage' } as const, IDLE
 const waiting: Record<string, { file: string; kind: 'ask' | 'apply' | 'save' }> = {}
 
 const isStuck = (state: string) => state !== 'active' && state !== 'finalizing'
-// One committed palette: warm ink, a slate for chrome, amber for "look at this",
-// coral for broken, mint for healthy. Fixed hex, so it assumes a dark pane.
-const INK = '#E8E2D0'
-const SLATE = '#6B7785'
-const AMBER = '#F0B454'
-const CORAL = '#F2777A'
-const MINT = '#7FD6AE'
-
-const stateColor = (state: string) =>
-  state === 'crashed' || state === 'orphaned' ? CORAL : state === 'stale' ? AMBER : MINT
+// One committed palette (see desktop.ts): ink, slate for chrome, amber for "look at this",
+// coral for broken, mint for healthy. Fixed hex on the terminal; theme keys where the
+// surface draws native controls, so the pane follows the app's light or dark theme.
+const stateColor = (P: Palette, state: string) =>
+  state === 'crashed' || state === 'orphaned' ? P.CORAL : state === 'stale' ? P.AMBER : P.MINT
 
 async function refresh($: EngineInterface): Promise<void> {
   try {
@@ -131,7 +131,7 @@ async function finishAgent(
     return
   }
   const m = /^HUB:\s*([a-z0-9-]+)\s*(?:\|\s*(.*))?$/im.exec(answer)
-  const hub = m !== null && m[1].toLowerCase() !== 'none' ? m[1] : null
+  const hub = m?.[1] !== undefined && m[1].toLowerCase() !== 'none' ? m[1] : null
   const reason = (m?.[2] ?? '').trim() || (m === null ? 'no clear answer' : '')
   await setAsk($, file, { kind, status: 'done', text: reason.slice(0, 140), hub })
 }
@@ -225,7 +225,7 @@ export const register: Register = on => {
   on('command.run', { command: 'vault' }, async $ => {
     await update($, isHidden, () => false)
     await refresh($)
-    await $.ui.open({ id: PANE, title: 'Second brain' })
+    await $.ui.open({ id: PANE, title: 'Second brain', columns: WIDE })
 
     return { text: 'Vault pane opened, status band shown.' }
   })
@@ -274,12 +274,26 @@ export const register: Register = on => {
       s.hub !== null ? `hub: ${s.hub}` : 'no hub here',
     ]
     if (stuck > 0) parts.push(`${stuck} stuck draft${stuck > 1 ? 's' : ''}`)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
+    // resolve() hands every surface every element name (one it cannot draw draws nothing),
+    // so ask the surface, not the table.
+    if (e.surface !== 'terminal' && 'Svg' in ui) {
+      const band = bandSvg(s)
+
+      return (
+        <Box alignItems="center" gap={2}>
+          <ui.Svg source={band.source} alt={band.alt} width={band.width} height={26} />
+          <Button key="open" label="Open" onPress={() => $.ui.open({ id: PANE, title: 'Second brain', columns: WIDE })} />
+          <Button key="hide" dimColor label="Hide" onPress={() => update($, isHidden, () => true)} />
+        </Box>
+      )
+    }
 
     return (
       <Box>
         <Text dimColor>Vault: {parts.join(' · ')} </Text>
-        <Button key="open" label="Open" onPress={() => $.ui.open({ id: PANE, title: 'Second brain' })} />
+        <Button key="open" label="Open" onPress={() => $.ui.open({ id: PANE, title: 'Second brain', columns: WIDE })} />
         <Button key="hide" label="Hide" onPress={() => update($, isHidden, () => true)} />
       </Box>
     )
@@ -288,8 +302,18 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const s = await read($, snap)
     const tr = await read($, triage)
-    const { Box, Button, Text } = $.ui.resolve(e)
-    if (s === null) return <Text color={SLATE}>Loading vault status...</Text>
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
+    // Surfaces that draw Svg get the hero header, theme colors and, when wide, two columns.
+    const rich = e.surface !== 'terminal'
+    const P = rich ? THEMED : HEX
+    if (s === null) return <Text color={P.SLATE}>Loading vault status...</Text>
+    const wide = rich && e.props.bodyColumns >= TWO_COL
+    const card = (accent: string) =>
+      rich
+        ? { borderStyle: 'round', borderColor: accent, paddingX: 2, paddingY: 1 }
+        : { borderStyle: 'round', borderColor: accent, paddingX: 1 }
+    const col = wide ? { flexDirection: 'column' as const, gap: 1, width: '50%' } : { flexDirection: 'column' as const, gap: 1 }
     const clearAsk = (file: string) =>
       update($, triage, t => ({ ...t, asks: Object.fromEntries(Object.entries(t.asks).filter(([f]) => f !== file)) }))
     const stuck = s.drafts.filter(d => isStuck(d.state)).length
@@ -303,16 +327,22 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1} paddingX={2} paddingY={1}>
-        <Box flexDirection="column">
-          <Text bold color={INK}>S E C O N D   B R A I N</Text>
-          <Text color={calm ? MINT : AMBER}>{calm ? '● all clear' : `● ${verdict.join('  ·  ')}`}</Text>
-        </Box>
+        {rich && 'Svg' in ui ? (
+          <ui.Svg source={heroSvg(s, Math.max(560, Math.min(1400, Math.round(e.props.bodyColumns * 8.5))))} alt={`Second brain: ${summarize(s).headline}`} isInteractive />
+        ) : (
+          <Box flexDirection="column">
+            <Text bold color={P.INK}>S E C O N D   B R A I N</Text>
+            <Text color={calm ? P.MINT : P.AMBER}>{calm ? '● all clear' : `● ${verdict.join('  ·  ')}`}</Text>
+          </Box>
+        )}
 
-        <Box flexDirection="column" borderStyle="round" borderColor={todo > 0 ? AMBER : SLATE} paddingX={1}>
+        <Box flexDirection={wide ? 'row' : 'column'} gap={wide ? 2 : 1}>
+        <Box {...col}>
+        <Box flexDirection="column" {...card(todo > 0 ? P.AMBER : P.SLATE)}>
           <Box justifyContent="space-between">
-            <Text><Text bold color={INK}>INBOX </Text><Text bold color={todo > 0 ? AMBER : MINT}>{todo}</Text></Text>
+            <Text><Text bold color={P.INK}>INBOX </Text><Text bold color={todo > 0 ? P.AMBER : P.MINT}>{todo}</Text></Text>
             {tr.phase === 'running' || tr.phase === 'filing' ? (
-              <Text color={AMBER}>{tr.phase === 'running' ? 'triaging…' : 'filing…'}</Text>
+              <Text color={P.AMBER}>{tr.phase === 'running' ? 'triaging…' : 'filing…'}</Text>
             ) : tr.phase === 'ready' && tr.proposed.length > 0 ? (
               <Box gap={2}>
                 <Button key="triage-apply" label={`File ${tr.proposed.length}`} variant="primary" onPress={() => runScript($, 'triage-apply')} />
@@ -322,11 +352,11 @@ export const register: Register = on => {
               <Button key="triage-all" label="Triage inbox" variant="primary" hotkey="t" onPress={() => runScript($, 'triage-dry')} />
             ) : null}
           </Box>
-          {tr.note !== '' && <Text wrap="truncate-end" color={CORAL}>{tr.note}</Text>}
+          {tr.note !== '' && <Text wrap="truncate-end" color={P.CORAL}>{tr.note}</Text>}
           {tr.phase === 'done' && tr.filed.length > 0 && (
-            <Text color={MINT}>● filed {tr.filed.length}</Text>
+            <Text color={P.MINT}>● filed {tr.filed.length}</Text>
           )}
-          {todo === 0 && <Text color={SLATE}>Nothing to triage.</Text>}
+          {todo === 0 && <Text color={P.SLATE}>Nothing to triage.</Text>}
           {s.inbox.map(n => {
             const ask = tr.asks[n.file]
             const proposal = tr.proposed.find(i => i.file === n.file)
@@ -337,7 +367,7 @@ export const register: Register = on => {
               <Box key={n.file} flexDirection="column">
                 <Box gap={2}>
                   <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                    <Text wrap="truncate-end" color={INK}>› {n.title}</Text>
+                    <Text wrap="truncate-end" color={P.INK}>› {n.title}</Text>
                   </Box>
                   <Box flexShrink={0} gap={2}>
                     {canAsk && <Button key={`triage-${n.file}`} label="triage" onPress={() => askClaude($, n.file)} />}
@@ -345,24 +375,24 @@ export const register: Register = on => {
                   </Box>
                 </Box>
                 {ask === undefined && proposal !== undefined && (
-                  <Text wrap="truncate-end" color={SLATE}>  <Text color={MINT}>→ </Text>{proposal.why}</Text>
+                  <Text wrap="truncate-end" color={P.SLATE}>  <Text color={P.MINT}>→ </Text>{proposal.why}</Text>
                 )}
                 {ask === undefined && review !== undefined && (
-                  <Text wrap="truncate-end" color={SLATE}>  <Text color={AMBER}>? </Text>{review.why}</Text>
+                  <Text wrap="truncate-end" color={P.SLATE}>  <Text color={P.AMBER}>? </Text>{review.why}</Text>
                 )}
                 {ask !== undefined && ask.status === 'running' && (
-                  <Text color={AMBER}>  {ask.kind === 'apply' ? 'filing…' : 'Claude is looking…'}</Text>
+                  <Text color={P.AMBER}>  {ask.kind === 'apply' ? 'filing…' : 'Claude is looking…'}</Text>
                 )}
-                {ask !== undefined && ask.status === 'failed' && <Text color={CORAL}>  {ask.text}</Text>}
-                {ask !== undefined && ask.status === 'done' && ask.kind === 'apply' && <Text color={MINT}>  ✓ {ask.text}</Text>}
+                {ask !== undefined && ask.status === 'failed' && <Text color={P.CORAL}>  {ask.text}</Text>}
+                {ask !== undefined && ask.status === 'done' && ask.kind === 'apply' && <Text color={P.MINT}>  ✓ {ask.text}</Text>}
                 {ask !== undefined && ask.status === 'done' && ask.kind === 'ask' && (
                   <Box flexDirection="column">
                     {ask.hub !== null ? (
-                      <Text bold color={MINT}>  → {ask.hub}</Text>
+                      <Text bold color={P.MINT}>  → {ask.hub}</Text>
                     ) : (
-                      <Text bold color={AMBER}>  ? no clear hub</Text>
+                      <Text bold color={P.AMBER}>  ? no clear hub</Text>
                     )}
-                    {ask.text !== '' && <Text color={INK}>    {ask.text}</Text>}
+                    {ask.text !== '' && <Text color={P.INK}>    {ask.text}</Text>}
                   </Box>
                 )}
                 {ask !== undefined && ask.status !== 'running' && (
@@ -378,12 +408,12 @@ export const register: Register = on => {
           })}
         </Box>
 
-        <Box flexDirection="column" borderStyle="round" borderColor={SLATE} paddingX={1}>
-          <Text><Text bold color={INK}>HUB </Text><Text color={s.hub !== null ? MINT : SLATE}>{s.hub ?? 'none for this directory'}</Text></Text>
+        <Box flexDirection="column" {...card(P.SLATE)}>
+          <Text><Text bold color={P.INK}>HUB </Text><Text color={s.hub !== null ? P.MINT : P.SLATE}>{s.hub ?? 'none for this directory'}</Text></Text>
           {s.hubSessions.map(sess => (
             <Box key={sess.uri} gap={2}>
               <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                <Text wrap="truncate-end" color={INK}><Text color={SLATE}>{sess.date}  </Text>{sess.title}</Text>
+                <Text wrap="truncate-end" color={P.INK}><Text color={P.SLATE}>{sess.date}  </Text>{sess.title}</Text>
               </Box>
               <Box flexShrink={0}>
                 <Button key={`sess-${sess.uri}`} dimColor label="open" onPress={() => openTarget($, sess.uri)} />
@@ -392,8 +422,10 @@ export const register: Register = on => {
           ))}
         </Box>
 
-        <Box flexDirection="column" borderStyle="round" borderColor={stuck > 0 ? CORAL : SLATE} paddingX={1}>
-          <Text><Text bold color={INK}>DRAFTS </Text><Text bold color={stuck > 0 ? CORAL : MINT}>{stuck > 0 ? `${stuck} stuck` : 'clean'}</Text></Text>
+        </Box>
+        <Box {...col}>
+        <Box flexDirection="column" {...card(stuck > 0 ? P.CORAL : P.SLATE)}>
+          <Text><Text bold color={P.INK}>DRAFTS </Text><Text bold color={stuck > 0 ? P.CORAL : P.MINT}>{stuck > 0 ? `${stuck} stuck` : 'clean'}</Text></Text>
           {s.drafts.map(d => {
             const ask = tr.asks[`draft-${d.sid}`]
             const stuckHere = isStuck(d.state)
@@ -403,8 +435,8 @@ export const register: Register = on => {
                 <Box gap={2}>
                   <Box flexGrow={1} flexShrink={1} minWidth={0}>
                     <Text wrap="truncate-end">
-                      <Text color={stateColor(d.state)}>● {d.state.padEnd(10)}</Text>
-                      <Text color={SLATE}> {d.sid}</Text>
+                      <Text color={stateColor(P, d.state)}>● {d.state.padEnd(10)}</Text>
+                      <Text color={P.SLATE}> {d.sid}</Text>
                     </Text>
                   </Box>
                   {stuckHere && (
@@ -420,12 +452,12 @@ export const register: Register = on => {
                     </Box>
                   )}
                 </Box>
-                {stuckHere && <Text wrap="truncate-end" color={SLATE}>  {d.note}</Text>}
-                {ask !== undefined && ask.status === 'running' && <Text color={AMBER}>  saving…</Text>}
-                {ask !== undefined && ask.status === 'done' && <Text color={MINT}>  ✓ {ask.text}</Text>}
+                {stuckHere && <Text wrap="truncate-end" color={P.SLATE}>  {d.note}</Text>}
+                {ask !== undefined && ask.status === 'running' && <Text color={P.AMBER}>  saving…</Text>}
+                {ask !== undefined && ask.status === 'done' && <Text color={P.MINT}>  ✓ {ask.text}</Text>}
                 {ask !== undefined && ask.status === 'failed' && (
                   <Box gap={2} paddingLeft={2}>
-                    <Text color={CORAL} wrap="truncate-end">{ask.text}</Text>
+                    <Text color={P.CORAL} wrap="truncate-end">{ask.text}</Text>
                     <Button key={`clear-draft-${d.sid}`} dimColor label="dismiss" onPress={() => clearAsk(`draft-${d.sid}`)} />
                   </Box>
                 )}
@@ -434,22 +466,24 @@ export const register: Register = on => {
           })}
         </Box>
 
-        <Box flexDirection="column" borderStyle="round" borderColor={SLATE} paddingX={1}>
-          <Text bold color={INK}>HEALTH</Text>
+        <Box flexDirection="column" {...card(P.SLATE)}>
+          <Text bold color={P.INK}>HEALTH</Text>
           {s.hooks.map(hook => (
-            <Text wrap="truncate-end" color={INK}>
-              <Text color={hook.last === null ? AMBER : MINT}>● </Text>
-              {hook.name} <Text color={SLATE}>{hook.last === null ? 'never observed' : hook.last.slice(5, 16)}</Text>
+            <Text wrap="truncate-end" color={P.INK}>
+              <Text color={hook.last === null ? P.AMBER : P.MINT}>● </Text>
+              {hook.name} <Text color={P.SLATE}>{hook.last === null ? 'never observed' : hook.last.slice(5, 16)}</Text>
             </Text>
           ))}
-          <Text color={INK}>
-            <Text color={s.dashboardStale ? AMBER : MINT}>● </Text>
-            Dashboard <Text color={SLATE}>{s.dashboardStale ? 'stale' : 'current'}</Text>
+          <Text color={P.INK}>
+            <Text color={s.dashboardStale ? P.AMBER : P.MINT}>● </Text>
+            Dashboard <Text color={P.SLATE}>{s.dashboardStale ? 'stale' : 'current'}</Text>
           </Text>
           <Box gap={2}>
-            <Button key="refresh" label="Refresh" hotkey="r" onPress={() => refresh($)} />
+            <Button key="refresh" label="Refresh" variant="secondary" hotkey="r" onPress={() => refresh($)} />
             <Button key="dashboard" label="Open dashboard" hotkey="d" onPress={() => rebuildDashboard($, s.helpers)} />
           </Box>
+        </Box>
+        </Box>
         </Box>
       </Box>
     )

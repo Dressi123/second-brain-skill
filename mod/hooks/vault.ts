@@ -13,7 +13,7 @@ export function checkVaultWrite(vault: string, path: string, content: string): s
   if (rel.split('/').some(part => part.startsWith('.'))) return undefined
   if (!GUARDED.some(p => rel.startsWith(p)) || EXEMPT.some(p => rel.startsWith(p))) return undefined
   const fm = /^---\n([\s\S]*?)\n---/.exec(content)
-  if (fm && /^date:\s*\d{4}-\d{2}-\d{2}/m.test(fm[1])) return undefined
+  if (fm && /^date:\s*\d{4}-\d{2}-\d{2}/m.test(fm[1] ?? '')) return undefined
   return `Vault note ${rel} needs YAML frontmatter with "date: YYYY-MM-DD" (second-brain guard). Add it and write again.`
 }
 
