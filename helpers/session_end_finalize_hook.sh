@@ -126,7 +126,7 @@ fi
 
 echo "$(date '+%F %T') - SessionEnd: invoking claude -p to finalize $session_id" >> "$LOG"
 
-prompt=$(printf '%s\n\n%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n\n%s\n\n%s\n\n%s' \
+prompt=$(printf '%s\n\n%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s' \
   "Apply the second-brain skill's \"save session summary\" operation to the Claude Code session that just ended. Read ~/.claude/skills/second-brain/SKILL.md and follow its \"Operation: save session summary\" section exactly, including the skip criteria -- most sessions should NOT get a summary; only genuinely substantial work clears the bar (\"would the user want to find this six months from now?\")." \
   "Today's actual local date is $today -- use this exact date for the summary's date: frontmatter and filename. Do NOT use timestamps embedded in the transcript for this; those are UTC and can land a day ahead of local time." \
   "Current real project/topic taxonomy (already looked up for you -- do not guess or invent an ID not listed here):" \
@@ -136,6 +136,7 @@ prompt=$(printf '%s\n\n%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n\n%s\n\n%s\n\n%s' \
   "$draft_note" \
   "$digest_block" \
   "Write for the user six months out, and match the length of the session: a five-hour session earns a thorough note, not a headline list. Name the real artifacts -- file paths, type and function names, commands, commit subjects -- the tool traces above give you these, so do not settle for \"the stats service was consolidated\". Preserve the reasoning: what was tried and rejected and why, the constraint behind each decision, the bugs found and their root cause. Skip only what is genuinely ephemeral. If the session clears the bar and nothing above already covers it: use exactly one of project: or topic: in the frontmatter (never both, never invented), and write the summary to $SESSIONS/. You have no Bash access in this call -- do not attempt to run any command; just use your file-writing tool directly. If the session doesn't clear the bar, do nothing." \
+  "Hub status: if you wrote a summary, Read its hub note (Projects/<Name>.md or Notes/Topics/<Name>.md) and look at its ## Status section. Do NOT edit the hub's Status section yourself, and do not add the session link to the hub either -- the wrapper does both. If this session changed what is true now (a decision, a milestone, a new next step, something finished or dropped), print the hub's COMPLETE updated status between a line STATUS-BEGIN and a line STATUS-END: keep every part of the current status that is still true, rewrite what changed, drop what is obsolete, and keep it about as long as the current status unless something is genuinely obsolete. This replaces the whole section, so never output only the delta. Put the STATUS block (or the STATUS: unchanged line) in your FINAL message, immediately before the WROTE line -- only your final message is read. If the session changed nothing about the hub's overall status, print the single line STATUS: unchanged instead. No status output at all if you skipped." \
   "When you finish, your FINAL line must be exactly one of:
 WROTE: <the full absolute path you wrote>
 SKIPPED: <one-line reason>
@@ -201,6 +202,29 @@ Fix the frontmatter/content in that exact file to address these specific errors 
   fi
 else
   echo "$(date '+%F %T') - SessionEnd: no summary written ($outcome_line)" >> "$LOG"
+fi
+
+# Hub status refresh. The model only proposes the text; update_hub_status.py
+# does the edit (Status section only, shrink-guarded), in keeping with the
+# design note at the top: mechanics in the wrapper, not in the model.
+if [ -n "$saved" ]; then
+  # Back-link from the hub to the new session (SKILL.md step 7). The model has
+  # no Bash to run add_session_to_hub.py itself, so hook-written sessions used
+  # to land with no edge from the hub side.
+  hub_path=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import update_hub_status as u; print(u.resolve_hub(sys.argv[2]))' "$HELPERS" "$(awk 'NR==1&&/^---/{f=1;next} f&&/^---/{exit} f&&/^(project|topic):/{sub(/^[a-z]+:[[:space:]]*/,"");gsub(/["\047[:space:]]/,"");print;exit}' "$written_path")" 2>/dev/null)
+  if [ -n "$hub_path" ]; then
+    one_line=$(awk '/^## Topic/{f=1;next} f&&NF{print;exit}' "$written_path" | cut -c1-200)
+    link_out=$(python3 "$HELPERS/add_session_to_hub.py" --hub "$hub_path" --session "$(basename "$written_path" .md)" --date "$today" --summary "${one_line:-session summary}" 2>&1)
+    echo "$(date '+%F %T') - SessionEnd: hub back-link: $link_out" >> "$LOG"
+  fi
+  status_text=$(printf '%s\n' "$response" | awk '/^STATUS-BEGIN[[:space:]]*$/{f=1;next} /^STATUS-END[[:space:]]*$/{f=0} f')
+  hub_id=$(awk 'NR==1&&/^---/{f=1;next} f&&/^---/{exit} f&&/^(project|topic):/{sub(/^[a-z]+:[[:space:]]*/,"");gsub(/["\047[:space:]]/,"");print;exit}' "$written_path")
+  if [ -n "$status_text" ] && [ -n "$hub_id" ]; then
+    status_out=$(printf '%s\n' "$status_text" | python3 "$HELPERS/update_hub_status.py" --hub "$hub_id" --date "$today" --status-file - 2>&1)
+    echo "$(date '+%F %T') - SessionEnd: hub status ($hub_id): $status_out" >> "$LOG"
+  else
+    echo "$(date '+%F %T') - SessionEnd: hub status unchanged (hub=${hub_id:-none})" >> "$LOG"
+  fi
 fi
 
 # Only a saved summary makes the draft redundant. A skip is not always a

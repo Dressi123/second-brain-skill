@@ -161,7 +161,18 @@ When the session has produced real work — decisions made, code shipped, a thre
    ```
 
    This creates a `## Sessions` section on the hub if one doesn't exist yet, and adds the new session as the newest entry. Idempotent — safe to rerun.
-8. After writing, validate:
+8. **Refresh the hub's status** if the session changed what is true now (a decision, a milestone, a new next step, something finished or dropped). Hub statuses go stale because everything else only appends to a hub. Read the hub's `## Status` section, then write the *complete* updated status (keep what is still true, rewrite what changed, drop what is obsolete; a few sentences or bullets):
+
+   ```bash
+   python3 ~/.claude/skills/second-brain/helpers/update_hub_status.py \
+     --hub <hub-id> --date <YYYY-MM-DD> --status-file - <<'EOF'
+   <the complete new status>
+   EOF
+   ```
+
+   It rewrites only the Status section, stamps it `## Status (as of <date>)`, inserts one if missing, and refuses a replacement under 40% of a substantial old status (usually a delta written by mistake; `--force` overrides when the shrink is deliberate). Skip this step when nothing about the hub's overall state changed. In Claude Code the SessionEnd hook does this automatically: the model proposes the text between `STATUS-BEGIN`/`STATUS-END` lines and the wrapper applies it with this helper.
+
+9. After writing, validate:
 
    ```bash
    python3 ~/.claude/skills/second-brain/helpers/validate.py "<path to summary>"
